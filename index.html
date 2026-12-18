@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Sistema de Gestão de Frota</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script src="https://cdnjs.cloudaflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 <style>
   :root{
@@ -1503,5 +1503,402 @@ window.addEventListener('DOMContentLoaded', () => {
   syncData(true);
 });
 </script>
+
+<!-- ══ MÓDULO: ANÁLISE DE CUSTOS E REINCIDÊNCIA DE FALHAS ══ -->
+<script>
+(function(){
+const DEF={varCrit:50,varAtt:20,recCrit:3,recAtt:2,freqAtt:4,histMult:1.5};
+let CFG=Object.assign({},DEF);
+try{Object.assign(CFG,JSON.parse(localStorage.getItem('crCfg')||'{}'))}catch(e){}
+const ST={sort:'cur',asc:false,baseSet:false,c:null};
+const $=id=>document.getElementById(id), DAY=864e5;
+const D=s=>{const m=/^(\d{2})\/(\d{2})\/(\d{4})/.exec(s||'');return m?new Date(+m[3],+m[2]-1,+m[1]):null};
+const sh=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const fd=d=>d.toLocaleDateString('pt-BR');
+const isCorr=t=>/CORRET|EMERG|PLANEJ/i.test(t||''), isPrev=t=>/PREVENT/i.test(t||'');
+const CLS={CRITICA:['CRÍTICA','#d62d20','#fff'],ATENCAO:['ATENÇÃO','#FFC400','#111'],NORMAL:['NORMAL','#e5e7eb','#374151']};
+const CFGF=[['varCrit','Aumento de custo p/ CRÍTICA (%)'],['varAtt','Aumento de custo p/ ATENÇÃO (%)'],['recCrit','Corretivas no período p/ CRÍTICA'],['recAtt','Corretivas p/ ATENÇÃO / reincidência'],['freqAtt','Nº de OS no período p/ ATENÇÃO'],['histMult','Custo > X × média histórica p/ CRÍTICA']];
+
+// ── Estilos (escopo restrito ao módulo: amarelo, preto, branco, cinza) ──
+const css=`
+#section-custos .page-header h2{border-left:5px solid #FFC400;padding-left:10px}
+#section-custos .kpi-card::before{background:#FFC400}
+#section-custos .kpi-card.danger::before{background:#111}
+.cr-bar{background:#111;border-radius:10px;padding:12px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:16px}
+.cr-bar label{display:flex;flex-direction:column;font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:#FFC400;gap:3px}
+.cr-bar select,.cr-bar input{border:1px solid #444;background:#222;color:#fff;border-radius:6px;padding:6px 8px;font-size:12px}
+.cr-btn{background:#FFC400;color:#111;border:0;border-radius:6px;padding:7px 12px;font-weight:700;font-size:12px;cursor:pointer}
+.cr-btn.alt{background:#333;color:#fff}
+#crCfg{display:none;background:#fff;border:1px solid #e0e4f0;border-left:5px solid #FFC400;border-radius:8px;padding:12px;margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+#crCfg.show{display:grid}
+#crCfg label{font-size:11px;color:#444;display:flex;flex-direction:column;gap:3px}
+#crCfg input{border:1px solid #ccc;border-radius:6px;padding:5px 8px;width:100%}
+.cr-c{display:inline-block;font-size:10px;font-weight:700;padding:3px 9px;border-radius:20px}
+.cr-t{display:inline-block;font-size:9px;font-weight:700;background:#111;color:#FFC400;border-radius:4px;padding:2px 5px;margin:1px 3px 1px 0}
+tr.cr-CRITICA td:first-child{border-left:4px solid #d62d20}
+tr.cr-ATENCAO td:first-child{border-left:4px solid #FFC400}
+#section-custos th{background:#111;color:#FFC400}
+#section-custos th:hover{background:#333}
+.cr-link{font-weight:700;color:#111;border-bottom:2px solid #FFC400;text-decoration:none}
+.cr-rk{display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:11px}
+.cr-rk .n{width:18px;font-weight:700;color:#6b7280}
+.cr-rk .bar{flex:1;height:8px;background:#eee;border-radius:4px;overflow:hidden}
+.cr-rk .bar i{display:block;height:8px}
+#crModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:900;align-items:center;justify-content:center;padding:20px}
+#crModal.show{display:flex}
+.cr-mc{background:#fff;border-radius:12px;border-top:6px solid #FFC400;max-width:920px;width:100%;max-height:85vh;overflow:auto;padding:18px 20px}
+.cr-mc tr.in td{background:#fff8dc}
+`;
+const st=document.createElement('style');st.textContent=css;document.head.appendChild(st);
+
+// ── Menu, seção e modal ──
+const nav=document.querySelector('.nav-item[onclick*="alertas"]');
+if(nav){const n=document.createElement('div');n.className='nav-item';n.setAttribute('onclick',"showSection('custos')");
+ n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>Custos & Reincidência';
+ nav.parentNode.insertBefore(n,nav)}
+const sec=document.createElement('div');sec.id='section-custos';sec.className='section';
+sec.innerHTML=`
+<div class="page-header"><h2>Análise de Custos e Reincidência de Falhas</h2><p id="crSub">Carregando...</p></div>
+<div class="cr-bar">
+ <label>Veículo<select id="crVeic" onchange="CRrender()"></select></label>
+ <label>Modelo<select id="crMod" onchange="CRrender()"></select></label>
+ <label>Tipo<select id="crTipo" onchange="CRrender()"><option value="">Todos</option><option value="PREV">Preventiva</option><option value="CORR">Corretiva</option></select></label>
+ <label>Classificação<select id="crCls" onchange="CRrender()"><option value="">Todas</option><option value="CRITICA">Crítica</option><option value="ATENCAO">Atenção</option><option value="NORMAL">Normal</option></select></label>
+ <label>Período<select id="crDias" onchange="CRrender()"><option value="30">30 dias</option><option value="60">60 dias</option><option value="90" selected>90 dias</option><option value="120">120 dias</option><option value="180">180 dias</option></select></label>
+ <label>Data-base<input type="date" id="crBase" onchange="CRrender()"></label>
+ <button class="cr-btn alt" onclick="CRbase('hoje')">Hoje</button>
+ <button class="cr-btn alt" onclick="CRbase('ult')">Última OS</button>
+ <button class="cr-btn" onclick="document.getElementById('crCfg').classList.toggle('show')">⚙ Critérios</button>
+</div>
+<div id="crCfg"></div>
+<div class="kpi-grid" id="crKpis"></div>
+<div class="charts-grid">
+ <div class="chart-card"><div class="chart-title">Ranking — 10 veículos mais caros</div><div class="chart-sub">Custo no período atual · clique na placa para o histórico</div><div id="crRank"></div></div>
+ <div class="chart-card"><div class="chart-title">Custo trimestral por veículo</div><div class="chart-sub">Vermelho = classificação crítica</div><div class="chart-wrap" style="height:250px"><canvas id="crChCusto"></canvas></div></div>
+ <div class="chart-card"><div class="chart-title">Comparativo: período atual × anterior</div><div class="chart-sub">Top 10 por custo atual</div><div class="chart-wrap" style="height:250px"><canvas id="crChComp"></canvas></div></div>
+ <div class="chart-card"><div class="chart-title">Quantidade de falhas por veículo</div><div class="chart-sub">Corretivas × preventivas no período</div><div class="chart-wrap" style="height:250px"><canvas id="crChFalhas"></canvas></div></div>
+</div>
+<div class="table-card">
+ <div class="table-header"><div class="table-title">Acompanhamento individual por veículo</div><span class="row-count" id="crCount"></span></div>
+ <div class="tbl-wrap"><table><thead><tr>
+  <th>#</th><th onclick="CRsort('placa')">Placa ↕</th><th onclick="CRsort('modelo')">Modelo ↕</th>
+  <th onclick="CRsort('cur')">Custo atual ↕</th><th onclick="CRsort('prv')">Custo anterior ↕</th>
+  <th onclick="CRsort('qty')">OS ↕</th><th onclick="CRsort('corr')">Corret. ↕</th><th onclick="CRsort('prev')">Prev. ↕</th>
+  <th onclick="CRsort('avg')">Custo médio ↕</th><th onclick="CRsort('vr')">Variação ↕</th><th onclick="CRsort('cls')">Situação ↕</th><th>Destaques</th>
+ </tr></thead><tbody id="crBody"></tbody></table></div>
+ <div class="row-count" id="crNote" style="margin-top:10px;line-height:1.6"></div>
+</div>`;
+const al=$('section-alertas');al?al.parentNode.insertBefore(sec,al):$('content').appendChild(sec);
+const md=document.createElement('div');md.id='crModal';md.setAttribute('onclick','if(event.target===this)CRclose()');
+md.innerHTML='<div class="cr-mc"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><h3 id="crMT" style="font-size:16px"></h3><button class="cr-btn" onclick="CRclose()">Fechar</button></div><div id="crMB"></div></div>';
+document.body.appendChild(md);
+if(typeof titles!=='undefined')titles.custos='Análise de Custos e Reincidência';
+$('crCfg').innerHTML=CFGF.map(f=>`<label>${f[1]}<input type="number" step="any" id="crc_${f[0]}" value="${CFG[f[0]]}" onchange="CRcfg()"></label>`).join('')+'<label>&nbsp;<button class="cr-btn alt" onclick="CRreset()">Restaurar padrão</button></label>';
+
+// ── Cálculo ──
+function compute(){
+ const man=DATA.manutencoes||[], tf=$('crTipo').value, dias=+$('crDias').value||90;
+ const base=$('crBase').value?new Date($('crBase').value+'T00:00:00'):new Date();base.setHours(0,0,0,0);
+ const start=sh(base,-dias), pst=sh(base,-2*dias), recs=[];let semData=0;
+ man.forEach(r=>{const d=D(r.data);if(!d){semData++;return}
+  if(tf==='PREV'&&!isPrev(r.tipo))return; if(tf==='CORR'&&!isCorr(r.tipo))return;
+  recs.push({r,d,k:normPlaca(r.placa)})});
+ const minD=recs.reduce((m,x)=>x.d<m?x.d:m,base), per=Math.max(1,(start-minD)/DAY/dias);
+ const V={};
+ (DATA.cadastro||[]).forEach(c=>{const k=normPlaca(c.placa);if(k&&!V[k])V[k]={k,placa:c.placa,modelo:c.modelo||'—'}});
+ recs.forEach(x=>{if(!V[x.k])V[x.k]={k:x.k,placa:x.r.placa,modelo:'—'}});
+ const all=Object.values(V);
+ all.forEach(v=>Object.assign(v,{cur:0,prv:0,hist:0,qty:0,corr:0,prev:0,pq:0}));
+ let chk=0;
+ recs.forEach(({r,d,k})=>{const v=V[k];
+  if(d>start&&d<=base){v.cur+=r.valor;chk+=r.valor;v.qty++;if(isCorr(r.tipo))v.corr++;else if(isPrev(r.tipo))v.prev++}
+  else if(d>pst&&d<=start){v.prv+=r.valor;v.pq++}
+  if(d<=start)v.hist+=r.valor});
+ all.forEach(v=>{v.avg=v.qty?v.cur/v.qty:0;v.vr=v.prv>0?(v.cur-v.prv)/v.prv*100:null;
+  const hp=v.hist/per;
+  const crit=(v.cur>0&&v.vr!=null&&v.vr>=CFG.varCrit)||v.corr>=CFG.recCrit||(v.cur>0&&hp>0&&v.cur>CFG.histMult*hp);
+  const att=(v.vr!=null&&v.vr>=CFG.varAtt)||v.qty>=CFG.freqAtt||v.corr>=CFG.recAtt;
+  v.cls=crit?'CRITICA':att?'ATENCAO':'NORMAL'});
+ [...all].sort((a,b)=>b.cur-a.cur).forEach((v,i)=>v.rank=i+1);
+ const mx=Math.max(0,...all.map(v=>v.corr));
+ all.forEach(v=>{v.tags=[];
+  if(v.rank<=3&&v.cur>0)v.tags.push('MAIOR CUSTO');
+  if(mx>0&&v.corr===mx)v.tags.push('MAIS FALHAS');
+  if(v.vr!=null&&v.vr>=CFG.varCrit&&v.cur>0)v.tags.push('ALTA DE CUSTO');
+  if(v.corr>=CFG.recAtt)v.tags.push('REINCIDÊNCIA')});
+ return {all,base,start,pst,dias,semData,chk,n:recs.filter(x=>x.d>start&&x.d<=base).length};
+}
+function fill(id,pairs,lbl){const s=$(id),c=s.value;s.innerHTML='<option value="">'+lbl+'</option>'+pairs.map(p=>`<option value="${p[0]}">${p[1]}</option>`).join('');s.value=c}
+
+// ── Renderização ──
+function render(){
+ const c=compute();ST.c=c;
+ fill('crVeic',[...c.all].sort((a,b)=>a.placa.localeCompare(b.placa)).map(v=>[v.k,v.placa]),'Todos os veículos');
+ fill('crMod',[...new Set(c.all.map(v=>v.modelo))].sort().map(m=>[m,m]),'Todos os modelos');
+ const fv=$('crVeic').value,fm=$('crMod').value,fc=$('crCls').value;
+ const rows=c.all.filter(v=>(!fv||v.k===fv)&&(!fm||v.modelo===fm)&&(!fc||v.cls===fc));
+ const key=ST.sort,sg=ST.asc?1:-1;
+ const val=v=>key==='vr'?(v.vr==null?-1e9:v.vr):key==='cls'?['NORMAL','ATENCAO','CRITICA'].indexOf(v.cls):v[key];
+ rows.sort((a,b)=>{const x=val(a),y=val(b);return (typeof x==='string'?x.localeCompare(y):x-y)*sg});
+
+ const sc=rows.reduce((s,v)=>s+v.cur,0), sp=rows.reduce((s,v)=>s+v.prv,0), vt=sp>0?(sc-sp)/sp*100:null;
+ const nc=rows.filter(v=>v.cls==='CRITICA').length, na=rows.filter(v=>v.cls==='ATENCAO').length, sco=rows.reduce((s,v)=>s+v.corr,0);
+ $('crKpis').innerHTML=`
+  <div class="kpi-card"><div class="kpi-label">Custo — período atual</div><div class="kpi-value">${fmtK(sc)}</div><div class="kpi-sub">${c.dias} dias até ${fd(c.base)}</div></div>
+  <div class="kpi-card"><div class="kpi-label">Período anterior</div><div class="kpi-value">${fmtK(sp)}</div><div class="kpi-sub">${c.dias} dias anteriores</div></div>
+  <div class="kpi-card ${vt!=null&&vt>0?'danger':'success'}"><div class="kpi-label">Variação da frota</div><div class="kpi-value">${vt==null?'—':(vt>0?'+':'')+vt.toFixed(1)+'%'}</div><div class="kpi-sub">vs. período anterior</div></div>
+  <div class="kpi-card danger"><div class="kpi-label">Veículos críticos</div><div class="kpi-value">${nc}</div><div class="kpi-sub">${na} em atenção</div></div>
+  <div class="kpi-card warning"><div class="kpi-label">Corretivas no período</div><div class="kpi-value">${sco}</div><div class="kpi-sub">${rows.reduce((s,v)=>s+v.qty,0)} OS no total</div></div>`;
+
+ $('crSub').textContent=`Atual: ${fd(sh(c.start,1))} a ${fd(c.base)} · Anterior: ${fd(sh(c.pst,1))} a ${fd(c.start)} · ${c.n} OS no período atual`;
+ $('crCount').textContent=rows.length+' veículos';
+
+ $('crBody').innerHTML=rows.map(v=>{const k=CLS[v.cls];return `<tr class="cr-${v.cls}">
+  <td>${v.rank}</td><td><a href="#" class="cr-link" onclick="CRhist('${v.k}');return false">${v.placa}</a></td><td>${v.modelo}</td>
+  <td style="text-align:right;font-weight:600">${BRL(v.cur)}</td><td style="text-align:right">${BRL(v.prv)}</td>
+  <td style="text-align:center">${v.qty}</td><td style="text-align:center">${v.corr}</td><td style="text-align:center">${v.prev}</td>
+  <td style="text-align:right">${BRL(v.avg)}</td>
+  <td style="text-align:right;font-weight:600;color:${v.vr==null?'#6b7280':v.vr>0?'#d62d20':'#1d9e75'}">${v.vr==null?(v.cur>0?'novo':'—'):(v.vr>0?'+':'')+v.vr.toFixed(1)+'%'}</td>
+  <td><span class="cr-c" style="background:${k[1]};color:${k[2]}">${k[0]}</span></td>
+  <td style="white-space:normal;min-width:160px">${v.tags.map(t=>`<span class="cr-t">${t}</span>`).join('')}</td></tr>`}).join('')||'<tr><td colspan="12">Nenhum veículo para os filtros selecionados.</td></tr>';
+
+ const top=[...rows].sort((a,b)=>b.cur-a.cur).filter(v=>v.cur>0||v.prv>0), t10=top.slice(0,10), t15=top.slice(0,15), mxv=t10[0]?t10[0].cur||1:1;
+ $('crRank').innerHTML=t10.map((v,i)=>`<div class="cr-rk"><span class="n">${i+1}</span>
+  <a href="#" class="cr-link" style="width:70px" onclick="CRhist('${v.k}');return false">${v.placa}</a>
+  <div class="bar"><i style="width:${(v.cur/mxv*100).toFixed(0)}%;background:${v.cls==='CRITICA'?'#d62d20':'#FFC400'}"></i></div>
+  <span style="width:78px;text-align:right;font-weight:700">${fmtK(v.cur)}</span>
+  <span style="width:150px">${v.tags.map(t=>`<span class="cr-t">${t}</span>`).join('')}</span></div>`).join('')||'<div class="chart-sub">Sem custos no período.</div>';
+
+ const ax={grid:{color:'rgba(0,0,0,.06)'},ticks:{font:{size:10},callback:v=>'R$'+Math.round(v/1000)+'k'}}, xx={grid:{display:false},ticks:{font:{size:10}}};
+ const bo={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:q=>q.dataset.label+': '+BRL(q.raw)}}},scales:{x:xx,y:ax}};
+ mkChart('crChCusto',{type:'bar',data:{labels:t15.map(v=>v.placa),datasets:[{label:'Custo',data:t15.map(v=>v.cur),backgroundColor:t15.map(v=>v.cls==='CRITICA'?'#d62d20':'#FFC400'),borderColor:'#111',borderWidth:1,borderRadius:3}]},options:bo});
+ mkChart('crChComp',{type:'bar',data:{labels:t10.map(v=>v.placa),datasets:[{label:'Anterior',data:t10.map(v=>v.prv),backgroundColor:'#9ca3af',borderRadius:3},{label:'Atual',data:t10.map(v=>v.cur),backgroundColor:'#FFC400',borderColor:'#111',borderWidth:1,borderRadius:3}]},options:{...bo,plugins:{...bo.plugins,legend:{display:true}}}});
+ const fl=[...rows].filter(v=>v.qty>0).sort((a,b)=>b.corr-a.corr||b.qty-a.qty).slice(0,15);
+ mkChart('crChFalhas',{type:'bar',data:{labels:fl.map(v=>v.placa),datasets:[{label:'Corretivas',data:fl.map(v=>v.corr),backgroundColor:'#111',borderRadius:3},{label:'Preventivas',data:fl.map(v=>v.prev),backgroundColor:'#FFC400',borderRadius:3}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:true}},scales:{x:{...xx,stacked:true},y:{stacked:true,grid:{color:'rgba(0,0,0,.06)'},ticks:{precision:0,font:{size:10}}}}}});
+
+ const tabela=c.all.reduce((s,v)=>s+v.cur,0), ok=Math.abs(tabela-c.chk)<0.01;
+ $('crNote').innerHTML=`Conferência: soma da tabela ${BRL(tabela)} ${ok?'=':'≠'} soma das OS do período ${BRL(c.chk)} ${ok?'✓':'⚠'} ·
+  ${c.semData?c.semData+' OS sem data válida foram desconsideradas · ':''}Custos agrupados pela placa normalizada · OS sem valor (ex.: garantia) contam como ocorrência com custo R$ 0,00.<br>
+  Critérios: CRÍTICA = alta ≥ ${CFG.varCrit}% ou ≥ ${CFG.recCrit} corretivas ou custo > ${CFG.histMult}× média histórica · ATENÇÃO = alta ≥ ${CFG.varAtt}% ou ≥ ${CFG.freqAtt} OS ou ≥ ${CFG.recAtt} corretivas.`;
+}
+
+function build(){
+ if(!ST.baseSet&&(DATA.manutencoes||[]).length){
+  const ds=DATA.manutencoes.map(r=>D(r.data)).filter(Boolean);
+  if(ds.length){const last=new Date(Math.max(...ds)),t=new Date();t.setHours(0,0,0,0);
+   $('crBase').value=iso(last<sh(t,-(+$('crDias').value||90))?last:t);ST.baseSet=true}}
+ render();
+}
+
+// ── Ações expostas ──
+window.CRrender=render;
+window.CRsort=k=>{ST.asc=ST.sort===k?!ST.asc:false;ST.sort=k;render()};
+window.CRbase=m=>{const ds=(DATA.manutencoes||[]).map(r=>D(r.data)).filter(Boolean);
+ if(m==='ult'&&ds.length)$('crBase').value=iso(new Date(Math.max(...ds)));else{const t=new Date();$('crBase').value=iso(t)}render()};
+window.CRcfg=()=>{CFGF.forEach(f=>{const v=parseFloat($('crc_'+f[0]).value);if(!isNaN(v))CFG[f[0]]=v});
+ try{localStorage.setItem('crCfg',JSON.stringify(CFG))}catch(e){}render()};
+window.CRreset=()=>{CFG=Object.assign({},DEF);CFGF.forEach(f=>$('crc_'+f[0]).value=CFG[f[0]]);try{localStorage.removeItem('crCfg')}catch(e){}render()};
+window.CRclose=()=>$('crModal').classList.remove('show');
+window.CRhist=k=>{const c=ST.c,v=c.all.find(x=>x.k===k);if(!v)return;
+ const l=(DATA.manutencoes||[]).filter(r=>normPlaca(r.placa)===k).map(r=>({r,d:D(r.data)})).sort((a,b)=>(b.d||0)-(a.d||0));
+ const tot=l.reduce((s,x)=>s+x.r.valor,0);
+ $('crMT').textContent=`Histórico — ${v.placa} · ${v.modelo}`;
+ $('crMB').innerHTML=`<div class="chart-sub">${l.length} OS · total ${BRL(tot)} · período atual ${BRL(v.cur)} (${v.qty} OS) · linhas em amarelo = período atual</div>
+ <div class="tbl-wrap"><table><thead><tr><th>Data</th><th>Tipo</th><th>Serviço</th><th>Oficina</th><th style="text-align:right">Valor</th></tr></thead><tbody>
+ ${l.map(({r,d})=>`<tr class="${d&&d>c.start&&d<=c.base?'in':''}"><td>${r.data||'—'}</td><td>${tipoBadge(r.tipo)}</td><td title="${r.servico}" style="white-space:normal;max-width:300px">${r.servico||'—'}</td><td>${r.oficina||'—'}</td><td style="text-align:right;font-weight:600">${BRL(r.valor)}</td></tr>`).join('')}
+ </tbody></table></div>`;
+ $('crModal').classList.add('show')};
+
+// ── Integração: recalcula junto com buildAll (sem editar o código existente) ──
+const _b=window.buildAll;
+window.buildAll=function(){_b.apply(this,arguments);try{build()}catch(e){console.error('[Módulo Custos]',e)}};
+if((DATA.manutencoes||[]).length)try{build()}catch(e){console.error('[Módulo Custos]',e)}
+})();
+</script>
+
+<!-- ══ MÓDULO: PLANEJAMENTO E CONFIABILIDADE ══ -->
+<script>
+(function(){
+const DAY=864e5,H=30,$=id=>document.getElementById(id);
+let S={rules:[],veh:{},av:{}};
+try{const j=JSON.parse(localStorage.getItem('plStore')||'{}');S.rules=j.rules||[];S.veh=j.veh||{};S.av=j.av||{}}catch(e){}
+const save=()=>{try{localStorage.setItem('plStore',JSON.stringify(S))}catch(e){}};
+const D=s=>{const m=/^(\d{2})\/(\d{2})\/(\d{4})/.exec(s||'');return m?new Date(+m[3],+m[2]-1,+m[1]):null};
+const ID=v=>v?new Date(v+'T00:00:00'):null;
+const sh=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const iso=d=>d?d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'):'';
+const fd=d=>d?d.toLocaleDateString('pt-BR'):'—';
+const T0=()=>{const t=new Date();t.setHours(0,0,0,0);return t};
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const nf=n=>n==null?'—':Math.round(n).toLocaleString('pt-BR');
+const isCorr=t=>/CORRET|EMERG|PLANEJ/i.test(t||''),isPrev=t=>/PREVENT/i.test(t||'');
+const AVS=['Disponível','Em operação','Em manutenção','Aguardando peças','Aguardando orçamento','Parado'];
+const STOP=['Em manutenção','Aguardando peças','Aguardando orçamento','Parado'];
+const CATS=['Preventiva','Óleo e filtros','Freios e pneus','Outros'];
+const SC={VENCIDA:['#d62d20','#fff'],URGENTE:['#111','#FFC400'],PREVISTA:['#FFC400','#111']};
+const chip=s=>{const c=SC[s]||['#e5e7eb','#374151'];return `<span class="cr-c" style="background:${c[0]};color:${c[1]}">${s}</span>`};
+let ST={items:[],tab:'prev'};
+
+// ── Estilos / menu / seção ──
+const st=document.createElement('style');st.textContent=`
+#section-planejamento .page-header h2{border-left:5px solid #FFC400;padding-left:10px}
+#section-planejamento .kpi-card::before{background:#FFC400}
+#section-planejamento .kpi-card.danger::before{background:#111}
+#section-planejamento th{background:#111;color:#FFC400;cursor:default}
+.pl-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.pl-tab{padding:8px 14px;border-radius:6px;border:1px solid #111;background:#fff;font-weight:700;font-size:12px;cursor:pointer}
+.pl-tab.on{background:#111;color:#FFC400}
+.pl-pn{display:none}.pl-pn.show{display:block}
+.pl-f{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end;background:#fff;border:1px solid #e0e4f0;border-left:5px solid #FFC400;border-radius:8px;padding:12px;margin-bottom:14px}
+.pl-f label{font-size:11px;color:#444;display:flex;flex-direction:column;gap:3px}
+.pl-f input,.pl-f select,#section-planejamento td input,#section-planejamento td select{border:1px solid #ccc;border-radius:6px;padding:5px 7px;font-size:12px;width:100%}
+.pl-note{font-size:11px;color:#6b7280;line-height:1.6;margin-top:8px}
+`;document.head.appendChild(st);
+const nav=document.querySelector('.nav-item[onclick*="alertas"]');
+if(nav){const n=document.createElement('div');n.className='nav-item';n.setAttribute('onclick',"showSection('planejamento')");
+ n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Planej. e Confiabilidade';
+ nav.parentNode.insertBefore(n,nav)}
+const sec=document.createElement('div');sec.id='section-planejamento';sec.className='section';
+sec.innerHTML=`
+<div class="page-header"><h2>Planejamento e Confiabilidade</h2><p>Previsão de manutenção, plano preventivo, disponibilidade, reincidência e previsão financeira — próximos ${H} dias</p></div>
+<div class="kpi-grid" id="plKpis"></div>
+<div class="pl-tabs">
+ ${[['prev','Previsão 30 dias'],['plano','Plano preventivo'],['disp','Disponibilidade'],['reinc','Reincidência'],['fin','Previsão financeira']].map(t=>`<button class="pl-tab" id="plt_${t[0]}" onclick="PLtab('${t[0]}')">${t[1]}</button>`).join('')}
+ <button class="cr-btn alt" onclick="PLexp()" style="margin-left:auto">⬇ Exportar dados manuais</button>
+ <button class="cr-btn alt" onclick="document.getElementById('plImp').click()">⬆ Importar</button>
+ <input type="file" id="plImp" accept=".json" style="display:none" onchange="PLimp(this)">
+</div>
+<div class="pl-pn" id="pn_prev"><div class="table-card"><div class="table-header"><div class="table-title">Manutenções previstas e vencidas</div>
+ <select class="filter-select" id="plCat" onchange="PLrender()"><option value="">Todas as categorias</option><option>Preventiva</option><option>Óleo e filtros</option><option>Freios e pneus</option><option>Tacógrafo</option><option>Programado</option><option>Outros</option><option value="VENC">Somente vencidas</option></select></div>
+ <div class="tbl-wrap"><table><thead><tr><th>Placa</th><th>Serviço</th><th>Categoria</th><th>Data prevista</th><th>KM atual</th><th>KM prevista</th><th>Custo estimado</th><th>Status</th></tr></thead><tbody id="plPrevB"></tbody></table></div><div class="pl-note" id="plPrevN"></div></div></div>
+<div class="pn-x pl-pn" id="pn_plano">
+ <div class="pl-f"><label>Veículo<select id="plVv"></select></label><label>KM atual (manual)<input type="number" id="plVkm"></label><label>Utilização (km/dia)<input type="number" step="any" id="plVkd"></label><label>Horímetro atual (h)<input type="number" id="plVh"></label><label>Utilização (h/dia)<input type="number" step="any" id="plVhd"></label><button class="cr-btn" onclick="PLveh()">Salvar dados do veículo</button></div>
+ <div class="pl-f"><label>Veículo<select id="plRv"></select></label><label>Serviço<input id="plRs" placeholder="Ex.: Troca de óleo e filtros"></label><label>Categoria<select id="plRc">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></label><label>Controle por<select id="plRt"><option value="km">Quilometragem (km)</option><option value="tempo">Tempo (dias)</option><option value="horas">Horímetro (h)</option></select></label><label>Intervalo<input type="number" id="plRi"></label><label>Palavra-chave no histórico<input id="plRk" placeholder="óleo, filtro"></label><label>Última exec. — data (opcional)<input type="date" id="plRd"></label><label>Última exec. — km (opcional)<input type="number" id="plRkm"></label><label>Última exec. — horas (opcional)<input type="number" id="plRh"></label><label>Custo estimado R$ (opcional)<input type="number" step="any" id="plRcu"></label><button class="cr-btn" onclick="PLrule()">Adicionar regra</button></div>
+ <div class="table-card"><div class="table-title" style="margin-bottom:10px">Plano preventivo cadastrado</div><div class="tbl-wrap"><table><thead><tr><th>Placa</th><th>Serviço</th><th>Intervalo</th><th>Última execução</th><th>Próxima</th><th>Custo est.</th><th>Status</th><th></th></tr></thead><tbody id="plRulesB"></tbody></table></div>
+ <div class="pl-note">Veículo "(toda a frota)" cria a mesma regra para todos. A última execução é detectada no histórico de OS pela palavra-chave; o preenchimento manual tem prioridade. Sem última execução, KM atual ou utilização, o item fica "SEM BASE" — nada é estimado.</div></div></div>
+<div class="pl-pn" id="pn_disp"><div class="table-card"><div class="table-title" style="margin-bottom:10px">Controle de disponibilidade (registro manual)</div><div class="tbl-wrap"><table><thead><tr><th>Placa</th><th>Modelo</th><th>Situação</th><th>Motivo</th><th>Data da parada</th><th>Previsão de retorno</th><th>Dias parado</th></tr></thead><tbody id="plDispB"></tbody></table></div></div></div>
+<div class="pl-pn" id="pn_reinc"><div class="table-card"><div class="table-header"><div class="table-title">Reincidência de falhas — últimos 90 dias (corretivas)</div>
+ <select class="filter-select" id="plMin" onchange="PLrender()"><option value="1">≥ 1 ocorrência</option><option value="2" selected>≥ 2 ocorrências</option><option value="3">≥ 3 ocorrências</option></select></div>
+ <div class="tbl-wrap"><table><thead><tr><th>Placa</th><th>Ocorrências</th><th>Descrição das falhas</th><th>Custo acumulado</th><th>Alerta</th><th>Histórico 90 dias</th></tr></thead><tbody id="plReincB"></tbody></table></div></div></div>
+<div class="pl-pn" id="pn_fin"><div class="kpi-grid" id="plFinK"></div><div class="charts-grid">
+ <div class="chart-card"><div class="chart-title">Desembolso previsto por semana</div><div class="chart-sub">Somente itens com custo estimado</div><div class="chart-wrap" style="height:220px"><canvas id="plChSem"></canvas></div></div>
+ <div class="chart-card"><div class="chart-title">Previsto × realizado</div><div class="chart-sub">Previsto próximos 30 dias × realizado últimos 30 dias</div><div class="chart-wrap" style="height:220px"><canvas id="plChComp"></canvas></div></div></div>
+ <div class="table-card"><div class="table-title" style="margin-bottom:10px">Custo previsto por veículo</div><div class="tbl-wrap"><table><thead><tr><th>Placa</th><th>Serviços previstos</th><th>Custo estimado</th><th>Itens sem estimativa</th></tr></thead><tbody id="plFinB"></tbody></table></div><div class="pl-note" id="plFinN"></div></div></div>`;
+const al=$('section-alertas');al?al.parentNode.insertBefore(sec,al):$('content').appendChild(sec);
+if(typeof titles!=='undefined')titles.planejamento='Planejamento e Confiabilidade';
+
+// ── Dados (sempre derivados da base existente) ──
+const man=()=>(DATA.manutencoes||[]).map(r=>({r,d:D(r.data),k:normPlaca(r.placa)}));
+function vehs(){const m={};(DATA.cadastro||[]).forEach(c=>{const k=normPlaca(c.placa);if(k&&!m[k])m[k]={k,placa:c.placa,modelo:c.modelo||'—'}});
+ (DATA.manutencoes||[]).forEach(r=>{const k=normPlaca(r.placa);if(k&&!m[k])m[k]={k,placa:r.placa,modelo:'—'}});return Object.values(m).sort((a,b)=>a.placa.localeCompare(b.placa))}
+function vinfo(v,recs){const m=S.veh[v.k]||{};const kms=recs.filter(x=>x.d&&num(x.r.km)>0).sort((a,b)=>a.d-b.d);
+ const c=(DATA.cadastro||[]).find(c=>normPlaca(c.placa)===v.k),mx=kms.reduce((s,x)=>Math.max(s,num(x.r.km)),0);
+ const km=+m.km>0?+m.km:(Math.max(c?num(c.km):0,mx)||null);let kd=+m.kmDia>0?+m.kmDia:null;
+ if(!kd&&kms.length>1){const a=kms[0],b=kms[kms.length-1],dd=(b.d-a.d)/DAY,dk=num(b.r.km)-num(a.r.km);if(dd>=30&&dk>0)kd=dk/dd}
+ return{km,kd,hor:+m.hor>0?+m.hor:null,hd:+m.horDia>0?+m.horDia:null}}
+function stat(o,T){if(o.venc||(o.dt&&o.dt<T))return'VENCIDA';if(!o.dt)return o.st||'SEM PROJEÇÃO';const d=(o.dt-T)/DAY;return d<=7?'URGENTE':d<=H?'PREVISTA':'FORA DA JANELA'}
+function evalRule(r,v,recs,vi,T,all){
+ const kws=(r.kw||r.servico||'').toLowerCase().split(/[,;]/).map(s=>s.trim()).filter(Boolean);
+ const m=x=>kws.some(w=>((x.r.servico||'')+' '+(x.r.tipo||'')).toLowerCase().includes(w));
+ const hits=recs.filter(x=>x.d&&m(x)).sort((a,b)=>b.d-a.d),last=hits[0];
+ const uD=ID(r.uD)||(last?last.d:null),uK=+r.uK>0?+r.uK:(last&&num(last.r.km)>0?num(last.r.km):null),uH=+r.uH>0?+r.uH:null;
+ let custo=+r.custo>0?+r.custo:null,co=custo?'manual':'';
+ if(!custo){const h=hits.filter(x=>x.r.valor>0);if(h.length){custo=h.reduce((s,x)=>s+x.r.valor,0)/h.length;co='média do veículo'}
+  else{const f=all.filter(x=>m(x)&&x.r.valor>0);if(f.length){custo=f.reduce((s,x)=>s+x.r.valor,0)/f.length;co='média da frota'}}}
+ const o={id:r.id,k:v.k,placa:v.placa,servico:r.servico,cat:r.cat,origem:'Plano',custo,co,uD,uK,uH,atual:vi.km!=null?nf(vi.km)+' km':null,prevTxt:'—',dt:null,st:'SEM BASE'};
+ const f=r.tipo==='tempo'?null:0;
+ if(r.tipo==='tempo'){if(!uD)return fin(o,T);o.dt=sh(uD,+r.int)}
+ else if(r.tipo==='km'){if(uK==null)return fin(o,T);const p=uK+ +r.int;o.prevTxt=nf(p)+' km';if(vi.km==null){o.st='SEM KM ATUAL';return fin(o,T)}
+  const fl=p-vi.km;if(fl<=0)o.venc=true;else if(vi.kd)o.dt=sh(T,Math.ceil(fl/vi.kd));else o.st='SEM UTILIZAÇÃO'}
+ else{if(uH==null)return fin(o,T);const p=uH+ +r.int;o.prevTxt=nf(p)+' h';o.atual=vi.hor!=null?nf(vi.hor)+' h':null;if(vi.hor==null){o.st='SEM HORÍMETRO';return fin(o,T)}
+  const fl=p-vi.hor;if(fl<=0)o.venc=true;else if(vi.hd)o.dt=sh(T,Math.ceil(fl/vi.hd));else o.st='SEM UTILIZAÇÃO'}
+ return fin(o,T)}
+const fin=(o,T)=>{o.status=stat(o,T);return o};
+function forecast(){const T=T0(),all=man(),V=vehs(),items=[];
+ V.forEach(v=>{const recs=all.filter(x=>x.k===v.k),vi=vinfo(v,recs);S.rules.filter(r=>r.k===v.k).forEach(r=>items.push(evalRule(r,v,recs,vi,T,all)))});
+ (DATA.tacografos||[]).forEach(t=>{if(/APLICA|N\/A/i.test(t.sit||''))return;const d=D(t.validade);if(!d)return;
+  items.push(fin({k:normPlaca(t.placa),placa:t.placa,servico:'Vencimento do tacógrafo',cat:'Tacógrafo',origem:'Planilha',dt:d,custo:null,atual:null,prevTxt:'—'},T))});
+ const last={};all.filter(x=>x.d).sort((a,b)=>a.d-b.d).forEach(x=>last[x.k]=x);
+ Object.values(last).forEach(x=>{const raw=x.r.proxRev;if(!raw)return;const v=V.find(q=>q.k===x.k)||{k:x.k,placa:x.r.placa},vi=vinfo(v,all.filter(y=>y.k===x.k));
+  const d=D(formatarData(raw));let o={k:x.k,placa:x.r.placa,servico:'Revisão programada (OS de '+fd(x.d)+')',cat:'Programado',origem:'Planilha',custo:null,atual:vi.km!=null?nf(vi.km)+' km':null,prevTxt:'—',dt:null,st:'SEM PROJEÇÃO'};
+  if(d)o.dt=d;else{const n=num(raw);if(n<1000)return;o.prevTxt=nf(n)+' km';if(vi.km==null)return;if(vi.km>=n)o.venc=true;else if(vi.kd)o.dt=sh(T,Math.ceil((n-vi.km)/vi.kd))}
+  items.push(fin(o,T))});
+ return{items,T,all}}
+const inWin=o=>['VENCIDA','URGENTE','PREVISTA'].includes(o.status);
+
+// ── Renderização ──
+function render(){if(!$('section-planejamento')||typeof DATA==='undefined')return;
+ const F=forecast(),T=F.T,items=F.items;ST.items=items;ST.F=F;const V=vehs();
+ const w=items.filter(inWin),venc=w.filter(o=>o.status==='VENCIDA').length,u7=w.filter(o=>o.status==='URGENTE').length;
+ const tot=w.reduce((s,o)=>s+(o.custo||0),0),par=V.filter(v=>STOP.includes((S.av[v.k]||{}).st)).length;
+ const rc=reinc(F,+($('plMin')?$('plMin').value:2)||2);
+ $('plKpis').innerHTML=`<div class="kpi-card danger"><div class="kpi-label">Vencidas</div><div class="kpi-value">${venc}</div><div class="kpi-sub">Ação imediata</div></div>
+ <div class="kpi-card warning"><div class="kpi-label">Próximos 7 dias</div><div class="kpi-value">${u7}</div><div class="kpi-sub">Urgentes</div></div>
+ <div class="kpi-card"><div class="kpi-label">Previstas em ${H} dias</div><div class="kpi-value">${w.length}</div><div class="kpi-sub">${items.filter(o=>!inWin(o)&&/^SEM/.test(o.status)).length} item(ns) sem base de cálculo</div></div>
+ <div class="kpi-card"><div class="kpi-label">Custo previsto ${H}d</div><div class="kpi-value">${fmtK(tot)}</div><div class="kpi-sub">Só itens com estimativa</div></div>
+ <div class="kpi-card danger"><div class="kpi-label">Veículos parados</div><div class="kpi-value">${par}</div><div class="kpi-sub">Manutenção / peças / orçamento / parado</div></div>
+ <div class="kpi-card warning"><div class="kpi-label">Reincidentes (90d)</div><div class="kpi-value">${rc.length}</div><div class="kpi-sub">Conforme filtro da aba</div></div>`;
+ // previsão
+ const cf=$('plCat').value;let L=w.filter(o=>!cf||(cf==='VENC'?o.status==='VENCIDA':o.cat===cf));
+ L.sort((a,b)=>(a.status==='VENCIDA'?0:1)-(b.status==='VENCIDA'?0:1)||(a.dt||T)-(b.dt||T));
+ $('plPrevB').innerHTML=L.map(o=>`<tr><td><b>${esc(o.placa)}</b></td><td style="white-space:normal">${esc(o.servico)}</td><td>${o.cat}</td><td>${o.status==='VENCIDA'&&!o.dt?'vencida':fd(o.dt)}</td><td>${o.atual||'—'}</td><td>${o.prevTxt}</td><td style="text-align:right">${o.custo?BRL(o.custo)+`<div class="pl-note" style="margin:0">${o.co||''}</div>`:'—'}</td><td>${chip(o.status)}</td></tr>`).join('')||'<tr><td colspan="8">Nenhum serviço previsto ou vencido. Cadastre o plano preventivo na aba "Plano preventivo".</td></tr>';
+ $('plPrevN').textContent='Fontes: plano preventivo cadastrado, validade dos tacógrafos e "próxima revisão" da última OS de cada veículo. Datas de itens por KM dependem da utilização (km/dia) detectada no histórico ou informada manualmente.';
+ // plano
+ fillV('plVv',V);fillV('plRv',V,true);PLfillVeh();
+ const R=items.filter(o=>o.origem==='Plano');
+ $('plRulesB').innerHTML=S.rules.map(r=>{const o=R.find(x=>x.id===r.id);if(!o)return'';const un={km:'km',tempo:'dias',horas:'h'}[r.tipo];
+  const ult=[o.uD?fd(o.uD):null,o.uK?nf(o.uK)+' km':null,o.uH?nf(o.uH)+' h':null].filter(Boolean).join(' · ')||'—';
+  return`<tr><td><b>${esc(o.placa)}</b></td><td style="white-space:normal">${esc(r.servico)}<div class="pl-note" style="margin:0">${o.cat} · chave: ${esc(r.kw||r.servico)}</div></td><td>${nf(r.int)} ${un}</td><td>${ult}</td><td>${o.dt?fd(o.dt):o.venc?'vencida':'—'} · ${o.prevTxt}</td><td>${o.custo?BRL(o.custo):'—'}</td><td>${chip(o.status)}</td><td><button class="cr-btn alt" onclick="PLdel('${r.id}')">✖</button></td></tr>`}).join('')||'<tr><td colspan="8">Nenhuma regra cadastrada.</td></tr>';
+ // disponibilidade
+ $('plDispB').innerHTML=V.map(v=>{const a=S.av[v.k]||{},dp=a.dt&&STOP.includes(a.st)?Math.max(0,Math.round((T-ID(a.dt))/DAY)):null,late=a.ret&&STOP.includes(a.st)&&ID(a.ret)<T;
+  return`<tr><td><b>${esc(v.placa)}</b></td><td>${esc(v.modelo)}</td><td><select onchange="PLav('${v.k}','st',this.value)"><option value="">Não informado</option>${AVS.map(s=>`<option ${a.st===s?'selected':''}>${s}</option>`).join('')}</select></td>
+  <td><input value="${esc(a.mot)}" onchange="PLav('${v.k}','mot',this.value)"></td><td><input type="date" value="${a.dt||''}" onchange="PLav('${v.k}','dt',this.value)"></td>
+  <td><input type="date" value="${a.ret||''}" style="${late?'border-color:#d62d20;background:#ffecec':''}" onchange="PLav('${v.k}','ret',this.value)"></td><td>${dp==null?'—':dp+' d'}</td></tr>`}).join('');
+ // reincidência
+ $('plReincB').innerHTML=rc.map(x=>`<tr style="${x.n>=2?'background:#fff8dc':''}"><td><b>${esc(x.placa)}</b></td><td style="text-align:center;font-weight:700">${x.n}</td><td style="white-space:normal;max-width:380px">${x.desc.map(esc).join('; ')}</td><td style="text-align:right;font-weight:600">${BRL(x.custo)}</td>
+  <td>${x.n>=2?'<span class="cr-t">REINCIDÊNCIA</span>':''}${x.rep?'<span class="cr-t">MESMO SERVIÇO</span>':''}</td>
+  <td style="white-space:normal"><details><summary>${x.hist.length} OS</summary>${x.hist.map(h=>`${fd(h.d)} · ${esc(h.r.tipo)} · ${esc((h.r.servico||'').slice(0,60))} · ${BRL(h.r.valor)}`).join('<br>')}</details></td></tr>`).join('')||'<tr><td colspan="6">Nenhum veículo atinge o critério selecionado nos últimos 90 dias.</td></tr>';
+ // financeiro
+ const wk=[0,0,0,0,0],byV={};let sem=0;
+ w.forEach(o=>{const b=byV[o.placa]=byV[o.placa]||{n:0,c:0,s:0};b.n++;if(o.custo){b.c+=o.custo;const i=o.status==='VENCIDA'?0:Math.min(4,Math.max(1,Math.ceil((o.dt-T)/DAY/7)));wk[i]+=o.custo}else{b.s++;sem++}});
+ const r30=F.all.filter(x=>x.d&&x.d>sh(T,-30)&&x.d<=T),real=r30.reduce((s,x)=>s+x.r.valor,0),realP=r30.filter(x=>isPrev(x.r.tipo)).reduce((s,x)=>s+x.r.valor,0);
+ $('plFinK').innerHTML=`<div class="kpi-card"><div class="kpi-label">Custo total previsto</div><div class="kpi-value">${fmtK(tot)}</div><div class="kpi-sub">${w.length} serviços na janela</div></div>
+ <div class="kpi-card"><div class="kpi-label">Realizado — últimos 30d</div><div class="kpi-value">${fmtK(real)}</div><div class="kpi-sub">Preventivas: ${fmtK(realP)}</div></div>
+ <div class="kpi-card ${tot>real?'warning':'success'}"><div class="kpi-label">Previsto − realizado</div><div class="kpi-value">${(tot-real>=0?'+':'−')+fmtK(Math.abs(tot-real))}</div><div class="kpi-sub">vs. todas as OS dos últimos 30d</div></div>`;
+ $('plFinB').innerHTML=Object.entries(byV).sort((a,b)=>b[1].c-a[1].c).map(([p,b])=>`<tr><td><b>${esc(p)}</b></td><td>${b.n}</td><td style="text-align:right;font-weight:600">${BRL(b.c)}</td><td>${b.s||'—'}</td></tr>`).join('')||'<tr><td colspan="4">Sem itens previstos.</td></tr>';
+ $('plFinN').textContent=sem?`${sem} serviço(s) sem custo estimado (sem custo manual nem histórico com valor) ficaram fora dos totais.`:'Todos os serviços previstos têm custo estimado (manual ou média do histórico).';
+ const ax={grid:{color:'rgba(0,0,0,.06)'},ticks:{font:{size:10},callback:v=>'R$'+Math.round(v/1000)+'k'}},op={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:q=>BRL(q.raw)}}},scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:ax}};
+ mkChart('plChSem',{type:'bar',data:{labels:['Atrasadas','Semana 1','Semana 2','Semana 3','Semana 4+'],datasets:[{data:wk,backgroundColor:['#d62d20','#FFC400','#FFC400','#FFC400','#FFC400'],borderColor:'#111',borderWidth:1,borderRadius:3}]},options:op});
+ mkChart('plChComp',{type:'bar',data:{labels:['Previsto 30d','Realizado 30d (preventivas)','Realizado 30d (total)'],datasets:[{data:[tot,realP,real],backgroundColor:['#FFC400','#9ca3af','#111'],borderRadius:3}]},options:op});
+ PLtab(ST.tab,1)}
+function reinc(F,min){const T=F.T,s=sh(T,-90),g={};
+ F.all.filter(x=>x.d&&x.d>s&&x.d<=T).forEach(x=>{const o=g[x.k]=g[x.k]||{placa:x.r.placa,n:0,custo:0,desc:[],hist:[],keys:{},rep:false};
+  o.hist.push(x);if(!isCorr(x.r.tipo))return;o.n++;o.custo+=x.r.valor;const d=(x.r.servico||'—').trim();if(!o.desc.includes(d))o.desc.push(d);
+  const kk=d.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,18);if(o.keys[kk])o.rep=true;o.keys[kk]=1});
+ return Object.values(g).filter(o=>o.n>=min).map(o=>(o.hist.sort((a,b)=>b.d-a.d),o)).sort((a,b)=>b.n-a.n||b.custo-a.custo)}
+function fillV(id,V,all){const s=$(id),c=s.value;s.innerHTML=(all?'<option value="*">(toda a frota)</option>':'')+V.map(v=>`<option value="${v.k}">${esc(v.placa)} — ${esc(v.modelo)}</option>`).join('');if(c)s.value=c}
+
+// ── Ações ──
+window.PLrender=render;
+window.PLtab=(t,q)=>{ST.tab=t;['prev','plano','disp','reinc','fin'].forEach(x=>{$('pn_'+x).classList.toggle('show',x===t);$('plt_'+x).classList.toggle('on',x===t)})};
+window.PLfillVeh=()=>{const k=$('plVv').value,m=S.veh[k]||{},v=vehs().find(x=>x.k===k);if(!v)return;const vi=vinfo(v,man().filter(x=>x.k===k));
+ $('plVkm').value=m.km||'';$('plVkm').placeholder=vi.km?'auto: '+nf(vi.km):'';$('plVkd').value=m.kmDia||'';$('plVkd').placeholder=vi.kd?'auto: '+vi.kd.toFixed(1):'sem histórico';$('plVh').value=m.hor||'';$('plVhd').value=m.horDia||''};
+$('plVv').onchange=window.PLfillVeh;
+window.PLveh=()=>{const k=$('plVv').value;S.veh[k]={km:$('plVkm').value,kmDia:$('plVkd').value,hor:$('plVh').value,horDia:$('plVhd').value};save();render()};
+window.PLrule=()=>{const k=$('plRv').value,s=$('plRs').value.trim(),i=+$('plRi').value;if(!s||!(i>0)){alert('Informe o serviço e o intervalo.');return}
+ const ks=k==='*'?vehs().map(v=>v.k):[k];ks.forEach(x=>S.rules.push({id:'r'+Date.now()+Math.random().toString(36).slice(2,6),k:x,servico:s,cat:$('plRc').value,tipo:$('plRt').value,int:i,kw:$('plRk').value.trim(),uD:$('plRd').value,uK:$('plRkm').value,uH:$('plRh').value,custo:$('plRcu').value}));
+ save();['plRs','plRi','plRk','plRd','plRkm','plRh','plRcu'].forEach(i=>$(i).value='');render()};
+window.PLdel=id=>{S.rules=S.rules.filter(r=>r.id!==id);save();render()};
+window.PLav=(k,f,v)=>{(S.av[k]=S.av[k]||{})[f]=v;save();render()};
+window.PLexp=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download='planejamento_frota.json';a.click()};
+window.PLimp=i=>{const f=i.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const j=JSON.parse(r.result);S={rules:j.rules||[],veh:j.veh||{},av:j.av||{}};save();render()}catch(e){alert('Arquivo inválido.')}};r.readAsText(f)};
+
+// ── Integração: recalcula junto com buildAll (sem editar o código existente) ──
+const _b=window.buildAll;window.buildAll=function(){_b.apply(this,arguments);try{render()}catch(e){console.error('[Planejamento]',e)}};
+PLtab('prev');
+})();
+</script>
+
 </body>
 </html>
