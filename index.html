@@ -4,8 +4,19 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Sistema de Gestão de Frota</title>
-<script src="https://cdnjs.cloudaflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+window.APP_VERSION='2026-12-18-c';
+function __fatal(m){try{var ov=document.getElementById('loadingOverlay'),s=ov&&ov.querySelector('.loader-sub');
+ if(s&&!ov.classList.contains('hidden')){s.textContent='Erro: '+m;s.style.color='#c0392b'}
+ if(typeof showError==='function')showError('Erro de script: '+m);
+ if(ov)setTimeout(function(){ov.classList.add('hidden')},6000)}catch(_){}}
+window.addEventListener('error',function(e){__fatal((e.message||'erro')+' ['+String(e.filename||'').split('/').pop()+':'+e.lineno+']')});
+window.addEventListener('unhandledrejection',function(e){__fatal(String(e.reason&&e.reason.message||e.reason))});
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>window.Chart||document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"><\/script>')</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script>window.Papa||document.write('<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"><\/script>')</script>
 <style>
   :root{
     --bg:#f4f6fb;--bg2:#fff;--bg3:#f0f2f8;--sidebar:#1a2340;--sidebar2:#232f55;
@@ -150,7 +161,7 @@
 <div id="loadingOverlay">
   <div class="loader-card">
     <div class="loader-spinner"></div>
-    <div class="loader-title">Carregando dados da frota</div>
+    <div class="loader-title">Carregando dados da frota</div><div style="font-size:10px;color:#8a90b0;margin-bottom:4px">versão 2026-12-18-c</div>
     <div class="loader-sub">Conectando ao Google Sheets...</div>
     <div class="loader-steps" id="loaderSteps">
       <div class="loader-step" id="step1"><svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/></svg>Manutenções</div>
@@ -535,7 +546,12 @@ function mkChart(id, config) {
   destroyChart(id);
   const ctx = document.getElementById(id);
   if(!ctx) return;
-  charts[id] = new Chart(ctx.getContext('2d'), config);
+  if(typeof Chart === 'undefined') {
+    if(!window.__chartWarned){ window.__chartWarned = 1; showError('A biblioteca de gráficos (Chart.js) não carregou — verifique bloqueadores de anúncio/conexão. Tabelas e indicadores continuam disponíveis.'); }
+    return;
+  }
+  try { charts[id] = new Chart(ctx.getContext('2d'), config); }
+  catch(e) { console.error('[mkChart] ' + id, e); }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -566,6 +582,11 @@ function setSyncStatus(type, msg) {
 // ortografia vs o xlsx original. Ex: 'Manutenções' vs 'Manutenções',
 // 'TACOGRÁFOS' vs 'TACÓGRAFOS'. Um 404 ou HTML de login causa
 // DATA.manutencoes = undefined, zerando TODOS os KPIs financeiros.
+function fetchT(url, ms = 20000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, {cache: 'no-cache', signal: ctl.signal}).finally(() => clearTimeout(t));
+}
 async function fetchSheet(sheetName, fallbacks = []) {
   const namesToTry = [sheetName, ...fallbacks];
   let lastErr = null;
@@ -578,7 +599,7 @@ async function fetchSheet(sheetName, fallbacks = []) {
       if(gid == null) continue; // sem GID mapeado para este nome, tenta o próximo
       const url = `https://docs.google.com/spreadsheets/d/e/${SHEET_ID}/pub?output=csv&gid=${gid}`;
       try {
-        const resp = await fetch(url, {cache: 'no-cache'});
+        const resp = await fetchT(url);
         if(!resp.ok) { lastErr = new Error(`HTTP ${resp.status} — aba "${name}" (gid=${gid})`); continue; }
         const text = await resp.text();
         if(text.trim().startsWith('<') || text.trim().startsWith('<!')) {
@@ -603,7 +624,7 @@ async function fetchSheet(sheetName, fallbacks = []) {
   for(const name of namesToTry) {
     const url = sheetUrl(name);
     try {
-      const resp = await fetch(url, {cache: 'no-cache'});
+      const resp = await fetchT(url);
       if(!resp.ok) { lastErr = new Error(`HTTP ${resp.status} — aba "${name}"`); continue; }
       const text = await resp.text();
       if(text.trim().startsWith('<') || text.trim().startsWith('<!')) {
@@ -852,7 +873,10 @@ async function syncData(isInit = false) {
   setSyncStatus('loading', 'Sincronizando...');
   hideError();
 
-  if(isInit) document.getElementById('loadingOverlay').classList.remove('hidden');
+  if(isInit) {
+    document.getElementById('loadingOverlay').classList.remove('hidden');
+    setTimeout(() => document.getElementById('loadingOverlay').classList.add('hidden'), 45000); // trava de segurança
+  }
 
   const erros = [];
 
@@ -968,7 +992,7 @@ async function syncData(isInit = false) {
   }
 
   // Rebuild UI com o que foi carregado
-  buildAll();
+  try { buildAll(); } catch(e) { console.error('[syncData] buildAll', e); }
 
   syncBtn.disabled = false;
   syncIcon.classList.remove('spinning');
@@ -1022,15 +1046,10 @@ function hideError() {
 // BUILD ALL (recria todos os componentes com dados novos)
 // ═══════════════════════════════════════════════════════════════════
 function buildAll() {
-  buildDashboard();
-  buildManutencoes();
-  buildFrota();
-  buildIndicadores();
-  buildTacografos();
-  buildPneus();
-  buildAlertas();
-  updateTopbar();
-  diagnosticoFinanceiro(); // FIX 8: diagnóstico automático pós-carga
+  [buildDashboard, buildManutencoes, buildFrota, buildIndicadores, buildTacografos,
+   buildPneus, buildAlertas, updateTopbar, diagnosticoFinanceiro].forEach(fn => {
+    try { fn(); } catch(e) { console.error('[buildAll] ' + fn.name + ' falhou:', e); }
+  });
 }
 
 function updateTopbar() {
@@ -1712,8 +1731,9 @@ window.CRhist=k=>{const c=ST.c,v=c.all.find(x=>x.k===k);if(!v)return;
 
 // ── Integração: recalcula junto com buildAll (sem editar o código existente) ──
 const _b=window.buildAll;
-window.buildAll=function(){_b.apply(this,arguments);try{build()}catch(e){console.error('[Módulo Custos]',e)}};
-if((DATA.manutencoes||[]).length)try{build()}catch(e){console.error('[Módulo Custos]',e)}
+ST.dirty=true;const vis=()=>$('section-custos')&&$('section-custos').classList.contains('active');
+window.buildAll=function(){_b.apply(this,arguments);ST.dirty=true;if(vis())setTimeout(function(){try{build();ST.dirty=false}catch(e){console.error('[Módulo Custos]',e)}},50)};
+const _s=window.showSection;window.showSection=function(id){_s.apply(this,arguments);if(id==='custos'&&ST.dirty)try{build();ST.dirty=false}catch(e){console.error('[Módulo Custos]',e)}};
 })();
 </script>
 
@@ -1895,7 +1915,9 @@ window.PLexp=()=>{const a=document.createElement('a');a.href=URL.createObjectURL
 window.PLimp=i=>{const f=i.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const j=JSON.parse(r.result);S={rules:j.rules||[],veh:j.veh||{},av:j.av||{}};save();render()}catch(e){alert('Arquivo inválido.')}};r.readAsText(f)};
 
 // ── Integração: recalcula junto com buildAll (sem editar o código existente) ──
-const _b=window.buildAll;window.buildAll=function(){_b.apply(this,arguments);try{render()}catch(e){console.error('[Planejamento]',e)}};
+const _b=window.buildAll;ST.dirty=true;const vis=()=>$('section-planejamento')&&$('section-planejamento').classList.contains('active');
+window.buildAll=function(){_b.apply(this,arguments);ST.dirty=true;if(vis())setTimeout(function(){try{render();ST.dirty=false}catch(e){console.error('[Planejamento]',e)}},80)};
+const _s=window.showSection;window.showSection=function(id){_s.apply(this,arguments);if(id==='planejamento'&&ST.dirty)try{render();ST.dirty=false}catch(e){console.error('[Planejamento]',e)}};
 PLtab('prev');
 })();
 </script>
